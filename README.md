@@ -285,7 +285,6 @@ grade in my eyes (as all things can be improve), it's better than other pipeline
 
 
 ## Nice to haves:
-- [ ] I NEED A DOCKER IGNORE FILE OMG
 - [ ] Add in drift checks for categorical data (don't know how I missed that)
 - [ ] Add job for terraform infra CI
 - [ ] Find other improvements? To model or other parts maybe?
