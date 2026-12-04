@@ -207,7 +207,7 @@ def main() -> None:
     cli = parser.parse_args()
 
     ml_client = get_client()
-    git_sha = resolve_git_sha(allow_dirty=cli.allow_dirrty)
+    git_sha = resolve_git_sha(allow_dirty=cli.allow_dirty)
     # The same data is the gold and new data to test drift
     pipeline_job = build_pipeline(
         raw_data=Input(type="uri_file", path=CONFIG.data.name),
