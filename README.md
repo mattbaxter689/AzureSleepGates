@@ -283,9 +283,12 @@ learned a hell of a lot about the Azure ecosystem, and improved my understanding
 I will have a fully functioning AzureML DSL pipeline. While not production
 grade in my eyes (as all things can be improve), it's better than other pipelines I've made.
 
-## Changes to Make
-- Swap so that the configs are referenced in a solo directory within src for modelling
-- create sub-dir config structure for individual config-level pieces. See log-stream project for examples of implementing
+
+## Nice to haves:
+- [ ] I NEED A DOCKER IGNORE FILE OMG
+- [ ] Add in drift checks for categorical data (don't know how I missed that)
+- [ ] Add job for terraform infra CI
+- [ ] Find other improvements? To model or other parts maybe?
 
 ## Troubleshooting / Common Issues
 
