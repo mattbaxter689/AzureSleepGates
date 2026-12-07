@@ -8,7 +8,10 @@ from lightning.pytorch.callbacks import (
     Callback,
     EarlyStopping,
     ModelCheckpoint,
+    LearningRateMonitor,
+    Timer,
 )
+from datetime import timedelta
 
 from model.pyfunc_wrapper import SleepRiskPredictor
 from utils.mlflow_utils import generate_model_card_and_save
@@ -25,6 +28,21 @@ def make_early_stopping(patience: int = 10, monitor: str = "val_f1") -> EarlySto
         verbose=True,
         min_delta=1e-4,
     )
+
+
+def make_lr_monitor() -> LearningRateMonitor:
+    """
+    Log the learning rate each epoch for cosine schedule to show up in MlFlow
+    """
+    return LearningRateMonitor(logging_interval="epoch")
+
+
+def make_timer(max_minutes: int = 30) -> Timer:
+    """
+    Hard cap on training time to protect compute spend. Checked at the end of each epoch,
+    so training stops cleanly
+    """
+    return Timer(interval=timedelta(minutes=max_minutes), interval="epoch")
 
 
 def make_checkpoint(
@@ -72,6 +90,35 @@ class MlflowArtifactCallback(Callback):
         self.dataset_uri = dataset_uri
         self.git_sha = git_sha
 
+        self._best_score: float | None = None
+        self._best_metrics: dict[str, float] = {}
+
+    def on_validation_end(
+        self, trainer: pl.Trainer, pl_module: pl.LightningModule
+    ) -> None:
+
+        if trainer.sanity_checking:
+            return
+
+        monitor = self._ckpt_cb.monitor
+        score = trainer.callback_metrics.get(monitor)
+        if score is None:
+            return
+
+        score = float(score)
+        is_max = self._ckpt_cb.mode == "max"
+        improved = (
+            self._best_score is None
+            or (is_max and score > self._best_score)
+            or (not is_max and score < self._best_score)
+        )
+        if improved:
+            self._best_score = score
+            self._best_metrics = {
+                k: float(v) for k, v in trainer.callback_metrics.items()
+            }
+            self._best_metrics["best_epoch"] = float(trainer.current_epoch)
+
     def on_train_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
 
         best_ckpt_path = self._ckpt_cb.best_model_path
@@ -81,7 +128,18 @@ class MlflowArtifactCallback(Callback):
             return
 
         if best_ckpt_path:
-            final_metrics = {k: float(v) for k, v in trainer.callback_metrics.items()}
+
+            # Use metrics from the best epoch, not the last one
+            if self._best_metrics:
+                final_metrics = self._best_metrics
+            else:
+                logger.warning(
+                    "No best epoch metrics recorded. Falling back to last epoch metrics"
+                )
+                final_metrics = {
+                    k: float(v) for k, v in trainer.callback_metrics.items()
+                }
+
             params = dict(pl_module.hparams)
             datamodule = getattr(trainer, "datamodule", None)
             batch_size = (
