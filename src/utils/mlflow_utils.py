@@ -169,14 +169,19 @@ def generate_model_card_and_save(
     features: list[str],
     params: dict[str, float | int],
     metrics: dict[str, float | int],
-):
+) -> str:
+    """
+    Write the model card to disk and return its path as a string.
+
+    The file is written to a directory created with mkdtemp (not a
+    TemporaryDirectory context manager), so it still exists when
+    mlflow.pyfunc.log_model copies it into the model artifacts.
+    """
     card_md = generate_model_card(
         framework_version, run_id, dataset_uri, features, git_sha, params, metrics
     )
 
-    with tempfile.TemporaryDirectory() as tmp:
-        card_path = Path(tmp) / "model_card.md"
-        with open(card_path, "w") as f:
-            f.write(card_md)
+    card_path = Path(tempfile.mkdtemp()) / "model_card.md"
+    card_path.write_text(card_md)
 
-    return card_path
+    return str(card_path)

@@ -56,7 +56,9 @@ class SleepClassifier(pl.LightningModule):
         # Final classification output layer
         self.output_layer = nn.Linear(hidden_dim, num_classes)
         if class_weights is not None:
-            self.register_buffer("class_weights", class_weights)
+            # keep weights out of checkpoint state_dict so load_from_checkpoint
+            # works without weights. This caused pain. Only needed for training loss
+            self.register_buffer("class_weights", class_weights, persistent=False)
         else:
             self.class_weights = None
 
@@ -78,7 +80,7 @@ class SleepClassifier(pl.LightningModule):
             logits, targets, weight=self.class_weights, label_smoothing=0.1
         )
 
-    def training_step(self, batch, batch_idx):
+    def training_step(self, batch: tuple[torch.Tensor, torch.Tensor], batch_idx: int):
         x, y = batch
         logits = self(x)
         loss = self._loss(logits, y)
@@ -108,7 +110,7 @@ class SleepClassifier(pl.LightningModule):
         self.val_acc.reset()
         self.val_f1.reset()
 
-    def test_step(self, batch, batch_idx):
+    def test_step(self, batch: tuple[torch.Tensor, torch.Tensor], batch_idx: int):
         x, y = batch
         logits = self(x)
         self.test_acc.update(logits, y)
