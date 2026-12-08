@@ -185,7 +185,7 @@ def make_timer(max_minutes: int = 30) -> Timer:
     Hard cap on training time to protect compute spend. Checked at the end of each epoch,
     so training stops cleanly
     """
-    return Timer(interval=timedelta(minutes=max_minutes), interval="epoch")
+    return Timer(duration=timedelta(minutes=max_minutes), interval="epoch")
 
 
 def make_checkpoint(
