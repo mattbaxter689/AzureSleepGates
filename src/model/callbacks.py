@@ -19,51 +19,31 @@ from utils.mlflow_utils import generate_model_card_and_save
 logger = logging.getLogger(__name__)
 
 
-def make_early_stopping(patience: int = 10, monitor: str = "val_f1") -> EarlyStopping:
-    """Stop training when val_f1 does not improve for `patience` epochs."""
-    return EarlyStopping(
-        monitor=monitor,
-        mode="max",
-        patience=patience,
-        verbose=True,
-        min_delta=1e-4,
-    )
-
-
-def make_lr_monitor() -> LearningRateMonitor:
+class StopInfoCallback(Callback):
     """
-    Log the learning rate each epoch for cosine schedule to show up in MlFlow
+    At the end of training, log how the run ended: how many epochs it ran,
+    whether it stopped early, and total training time
     """
-    return LearningRateMonitor(logging_interval="epoch")
 
+    def __init__(self, early_stopping: EarlyStopping, timer: Timer) -> None:
+        super().__init__()
+        self._early_stopping = early_stopping
+        self._timer = timer
 
-def make_timer(max_minutes: int = 30) -> Timer:
-    """
-    Hard cap on training time to protect compute spend. Checked at the end of each epoch,
-    so training stops cleanly
-    """
-    return Timer(interval=timedelta(minutes=max_minutes), interval="epoch")
+    def on_train_end(
+        self, trainer: "pl.Trainer", pl_module: "pl.LightningModule"
+    ) -> None:
+        if not mlflow.active_run():
+            logger.warning("No active MLFlow run active - information not logged")
+            return
 
-
-def make_checkpoint(
-    dirpath: str,
-    monitor: str = "val_f1",
-    filename: str = "best-{epoch:02d}-{val_f1:.4f}",
-    save_top_k: int = 1,
-) -> ModelCheckpoint:
-    """
-    Save the top-k checkpoints by `monitor` metric.
-    The `best_model_path` attribute gives the path to the best checkpoint.
-    """
-    return ModelCheckpoint(
-        dirpath=dirpath,
-        filename=filename,
-        monitor=monitor,
-        mode="max",
-        save_top_k=save_top_k,
-        save_last=True,
-        verbose=True,
-    )
+        mlflow.log_metrics(
+            {
+                "epochs_trained": trainer.current_epoch,
+                "early_stopped": float(self._early_stopping.stopped_epoch > 0),
+                "train_seconds": self._timer.time_elapsed("train"),
+            }
+        )
 
 
 class MlflowArtifactCallback(Callback):
@@ -182,6 +162,53 @@ class MlflowArtifactCallback(Callback):
             )
 
 
+def make_early_stopping(patience: int = 10, monitor: str = "val_f1") -> EarlyStopping:
+    """Stop training when val_f1 does not improve for `patience` epochs."""
+    return EarlyStopping(
+        monitor=monitor,
+        mode="max",
+        patience=patience,
+        verbose=True,
+        min_delta=1e-4,
+    )
+
+
+def make_lr_monitor() -> LearningRateMonitor:
+    """
+    Log the learning rate each epoch for cosine schedule to show up in MlFlow
+    """
+    return LearningRateMonitor(logging_interval="epoch")
+
+
+def make_timer(max_minutes: int = 30) -> Timer:
+    """
+    Hard cap on training time to protect compute spend. Checked at the end of each epoch,
+    so training stops cleanly
+    """
+    return Timer(interval=timedelta(minutes=max_minutes), interval="epoch")
+
+
+def make_checkpoint(
+    dirpath: str,
+    monitor: str = "val_f1",
+    filename: str = "best-{epoch:02d}-{val_f1:.4f}",
+    save_top_k: int = 1,
+) -> ModelCheckpoint:
+    """
+    Save the top-k checkpoints by `monitor` metric.
+    The `best_model_path` attribute gives the path to the best checkpoint.
+    """
+    return ModelCheckpoint(
+        dirpath=dirpath,
+        filename=filename,
+        monitor=monitor,
+        mode="max",
+        save_top_k=save_top_k,
+        save_last=True,
+        verbose=True,
+    )
+
+
 def make_artifact_callback(
     ckpt_cb: ModelCheckpoint,
     scaler_path: str,
@@ -203,3 +230,9 @@ def make_artifact_callback(
         dataset_uri=dataset_uri,
         git_sha=git_sha,
     )
+
+
+def make_stopinfo_callback(
+    timer: Timer, early_stopping: EarlyStopping
+) -> StopInfoCallback:
+    return StopInfoCallback(early_stopping=early_stopping, timer=timer)

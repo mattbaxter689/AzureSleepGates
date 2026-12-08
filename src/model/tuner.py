@@ -1,6 +1,7 @@
 import gc
 import logging
 import os
+import numpy as np
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -17,6 +18,9 @@ from model.callbacks import (
     make_artifact_callback,
     make_checkpoint,
     make_early_stopping,
+    make_lr_monitor,
+    make_stopinfo_callback,
+    make_timer,
 )
 from model.classifier import SleepClassifier
 from model.config.training_config import (
@@ -35,6 +39,18 @@ mlflow.pytorch.autolog(disable=True)
 mlflow.autolog(disable=True)
 
 logger = logging.getLogger(__name__)
+
+
+def compute_class_weights(target: pd.Series, num_classes: int) -> torch.Tensor:
+    """
+    Inverse-frequency class weights: rare classes (e.g. Severe) get larger
+    weights so the loss doesn't ignore them. Computed from training data only.
+    """
+    counts = np.bincount(np.asarray(target, dtype=np.int64), minlength=num_classes)
+    counts = np.maximum(counts, 1)  # avoid divide-by-zero if a class is missing
+    weights = len(target) / (num_classes * counts)
+
+    return torch.tensor(weights, dtype=torch.float32)
 
 
 def suggest_params(trial: optuna.Trial, hyperparameters: dict[str, ParamSpec]) -> dict:
@@ -63,6 +79,8 @@ def make_objective(
     """
     Function that helps create the objective study for optuna
     """
+
+    class_weights = compute_class_weights(train_target, num_classes)
 
     def objective(trial: optuna.Trial) -> float:
 
@@ -106,6 +124,7 @@ def make_objective(
                     lr=lr,
                     dropout=dropout,
                     weight_decay=weight_decay,
+                    class_weights=class_weights,
                 )
 
                 pruning_cb = PyTorchLightningPruningCallback(trial, monitor="val_f1")
@@ -212,6 +231,7 @@ def final_training_run(
     git_sha: str,
     ckpt_dir: str = "checkpoints",
     max_epochs: int = 50,
+    max_train_minutes: int = 30,
 ) -> tuple[str, float]:
     """
     Train final model using best parameters from Optuna
@@ -240,7 +260,10 @@ def final_training_run(
 
     ckpt_cb = make_checkpoint(ckpt_dir)
     early_stopping = make_early_stopping(patience=5)
-    artifact_db = make_artifact_callback(
+    lr_monitor = make_lr_monitor()
+    timer = make_timer(max_train_minutes)
+    stop_info = make_stopinfo_callback(timer, early_stopping)
+    artifact_cb = make_artifact_callback(
         ckpt_cb, scaler_path, encoder_path, features, dataset_uri, git_sha
     )
 
@@ -260,12 +283,18 @@ def final_training_run(
             max_epochs=max_epochs,
             accelerator="auto",
             devices=1,
-            callbacks=[ckpt_cb, early_stopping, artifact_db],
+            callbacks=[
+                ckpt_cb,
+                early_stopping,
+                artifact_cb,
+                lr_monitor,
+                timer,
+                stop_info,
+            ],
             logger=mlflow_logger,
             enable_progress_bar=True,
         )
         trainer.fit(model, train_loader, val_loader)
-        best_val_f1 = float(trainer.callback_metrics.get("val_f1", 0.0))
         best_val_f1 = float(ckpt_cb.best_model_score)
 
         test_results = trainer.test(model, test_loader, ckpt_path="best", verbose=False)
