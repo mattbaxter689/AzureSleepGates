@@ -12,10 +12,11 @@ from azure.ai.ml.entities import (
 from azure.core.exceptions import ResourceNotFoundError
 from mlflow.tracking import MlflowClient
 
-from utils.mlflow_utils import resolve_version_by_role
+from utils.mlflow_utils import assign_role, resolve_version_by_role
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_ENDPOINT_NAME = "sleep-endpoint"
 CHAMPION_DEPLOYMENT = "champion"
 CHALLENGER_DEPLOYMENT = "challenger"
 
@@ -28,6 +29,8 @@ class Decision(TypedDict):
     champion_version: str | None
     challenger_f1: float | None
     champion_f1: float | None
+    challenger_severe_recall: float | None
+    champion_severe_recall: float | None
     challenger_latency_ms: float | None
 
 
@@ -76,19 +79,6 @@ def ensure_deployment(
     ml_client.online_deployments.begin_create_or_update(deployment).result()
 
 
-def retag(
-    mlflow_client: MlflowClient,
-    model_name: str,
-    version: str,
-    role: str,
-    stage: str,
-) -> None:
-    mlflow_client.set_model_version_tag(model_name, version, "deployment_role", role)
-    mlflow_client.transition_model_version_stage(
-        name=model_name, version=version, stage=stage
-    )
-
-
 def handle_promote_first(
     ml_client: MLClient,
     mlflow_client: MlflowClient,
@@ -101,15 +91,13 @@ def handle_promote_first(
     """
     model_name = decision["model_name"]
     version = decision["challenger_version"]
-    assert version is not None, (
-        "promote_first decision must include a challenger_version"
-    )
+    assert (
+        version is not None
+    ), "promote_first decision must include a challenger_version"
 
     logger.info(
         f"No champion exists — promoting challenger v{version} directly to champion."
     )
-    retag(mlflow_client, model_name, version, "champion", "Production")
-
     ensure_endpoint(ml_client, args.endpoint_name)
     ensure_deployment(
         ml_client,
@@ -118,16 +106,21 @@ def handle_promote_first(
         model_name,
         version,
         args.instance_type,
+        args.environment_name,
     )
 
     endpoint = ml_client.online_endpoints.get(args.endpoint_name)
     endpoint.traffic = {CHAMPION_DEPLOYMENT: 100}
     ml_client.online_endpoints.begin_create_or_update(endpoint).result()
+
+    # Only record the role once the deployment is actually live
+    assign_role(mlflow_client, model_name, version, "champion")
     logger.info(f"Champion deployment live at 100% traffic (model v{version}).")
 
 
 def handle_shadow(
     ml_client: MLClient,
+    mlflow_client: MlflowClient,
     decision: Decision,
     args: argparse.Namespace,
 ) -> None:
@@ -139,9 +132,9 @@ def handle_shadow(
     model_name = decision["model_name"]
     challenger_version = decision["challenger_version"]
     champion_version = decision["champion_version"]
-    assert challenger_version is not None and champion_version is not None, (
-        "shadow decision must include both challenger_version and champion_version"
-    )
+    assert (
+        challenger_version is not None and champion_version is not None
+    ), "shadow decision must include both challenger_version and champion_version"
 
     logger.info(
         f"Challenger v{challenger_version} beat champion v{champion_version} — "
@@ -156,6 +149,7 @@ def handle_shadow(
         model_name,
         champion_version,
         args.instance_type,
+        args.environment_name,
     )
     ensure_deployment(
         ml_client,
@@ -164,12 +158,15 @@ def handle_shadow(
         model_name,
         challenger_version,
         args.instance_type,
+        args.environment_name,
     )
 
     endpoint = ml_client.online_endpoints.get(args.endpoint_name)
     endpoint.traffic = {CHAMPION_DEPLOYMENT: 100, CHALLENGER_DEPLOYMENT: 0}
     endpoint.mirror_traffic = {CHALLENGER_DEPLOYMENT: args.mirror_pct}
     ml_client.online_endpoints.begin_create_or_update(endpoint).result()
+
+    assign_role(mlflow_client, model_name, challenger_version, "challenger")
     logger.info(
         f"Challenger v{challenger_version} shadow-deployed, mirroring {args.mirror_pct}% of traffic."
     )
@@ -193,8 +190,56 @@ def handle_reject(
         return
 
     logger.info(f"Challenger v{version} rejected: {decision['reason']}")
-    retag(mlflow_client, model_name, version, "archived_challenger", "Archived")
+    assign_role(mlflow_client, model_name, version, "archived_challenger")
     ml_client.models.archive(name=model_name, version=version)
+
+
+def promote_challenger(
+    ml_client: MLClient,
+    mlflow_client: MlflowClient,
+    model_name: str,
+    endpoint_name: str,
+    instance_type: str,
+    environment_name: str,
+) -> str:
+    """
+    Cut over: the current challenger becomes the champion. Returns its version
+
+    The champion deployment is updated in place to the challengers model (so live
+    traffic never moves to a different deployment), mirroring is switched off, the
+    now-redundant challenger deployment is deleted, and the registry roles flip
+    """
+    challenger_mv = resolve_version_by_role(mlflow_client, model_name, "challenger")
+    if challenger_mv is None:
+        raise RuntimeError(f"No challenger of '{model_name}' to promote")
+    version = challenger_mv.version
+
+    logger.info(f"Promoting challgner v{version} to champion")
+    ensure_deployment(
+        ml_client,
+        endpoint_name,
+        CHAMPION_DEPLOYMENT,
+        model_name,
+        version,
+        instance_type,
+        environment_name,
+    )
+
+    # Recreate the endpoint and traffic allocation
+    endpoint = ml_client.online_endpoints.get(endpoint_name)
+    endpoint.traffic = {CHAMPION_DEPLOYMENT: 100}
+    endpoint.mirror_traffic = {}
+    ml_client.online_endpoints.begin_create_or_update(endpoint).result()
+
+    # Delete the old challenger deployment from shadow
+    ml_client.online_deployments.begin_delete(
+        name=CHALLENGER_DEPLOYMENT, endpoint_name=endpoint_name
+    ).result()
+
+    # Also archives the previous champion
+    assign_role(mlflow_client, model_name, version, "champion")
+    logger.info(f"v{version} is now the champion")
+    return version
 
 
 def ensure_champion_live(
@@ -244,6 +289,7 @@ def ensure_champion_live(
         model_name,
         champion_mv.version,
         instance_type,
+        environment_name,
         environment_name,
     )
 

@@ -35,6 +35,11 @@ explicit = true
 [tool.uv.sources]
 torch = { index = "pytorch-cu124" }
 
-# This is old from another project with incorrect format. 
-# [tool.setuptools.packages.find]
-# where = ["src"]
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

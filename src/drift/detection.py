@@ -84,7 +84,7 @@ def run_drift_checks(
         if psi > drift_config.drift.threshold:
             drifted_features.append(col)
             logger.warning(
-                f"DRIFT detected in {col}: PSI={psi:.4f} > threshold={drift_config.drist.threshold:.4f}"
+                f"DRIFT detected in {col}: PSI={psi:.4f} > threshold={drift_config.drift.threshold:.4f}"
             )
         else:
             logger.info(f"Stable: {col} PSI={psi:.4f}")

@@ -7,6 +7,7 @@ from pathlib import Path
 from mlflow.client import MlflowClient
 
 from deploy.deploy import (
+    DEFAULT_ENDPOINT_NAME,
     Decision,
     ensure_champion_live,
     handle_promote_first,
@@ -29,6 +30,7 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="Folder containing decision from promotion gate",
     )
+    p.add_argument("--endpoint-name", type=str, default=DEFAULT_ENDPOINT_NAME)
     p.add_argument("--mirror-pct", type=int, default=10)
     p.add_argument("--instance-type", type=str, default="Standard_DS3_v2")
     p.add_argument(
@@ -50,7 +52,7 @@ def run(args: argparse.Namespace) -> None:
         ml_client,
         mlflow_client,
         decision["model_name"],
-        "sleep-endpoint",
+        args.endpoint_name,
         args.instance_type,
         args.environment_name,
     )

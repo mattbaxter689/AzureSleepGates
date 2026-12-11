@@ -1,7 +1,6 @@
 import gc
 import logging
 import os
-import numpy as np
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -29,6 +28,7 @@ from model.config.training_config import (
     OptunaConfig,
     ParamSpec,
 )
+from model.class_weights import compute_class_weights
 
 os.environ["MLFLOW_DISABLE_LOGGED_MODELS"] = "true"
 
@@ -39,20 +39,6 @@ mlflow.pytorch.autolog(disable=True)
 mlflow.autolog(disable=True)
 
 logger = logging.getLogger(__name__)
-
-
-def compute_class_weights(target: pd.Series, num_classes: int) -> torch.Tensor:
-    """
-    Inverse-frequency class weights: rare classes (e.g. Severe) get larger
-    weights so the loss doesn't ignore them. Computed from training data only.
-    """
-    counts = np.bincount(np.asarray(target, dtype=np.int64), minlength=num_classes)
-
-    # used to avoid divide by zero if class is not in training data
-    counts = np.maximum(counts, 1)
-    weights = len(target) / (num_classes * counts)
-
-    return torch.tensor(weights, dtype=torch.float32)
 
 
 def suggest_params(trial: optuna.Trial, hyperparameters: dict[str, ParamSpec]) -> dict:
@@ -251,6 +237,8 @@ def final_training_run(
         num_workers=2,
     )
 
+    class_weights = compute_class_weights(train_target, num_classes)
+
     model = SleepClassifier(
         input_dim=len(train_df.columns),
         num_classes=num_classes,
@@ -258,6 +246,7 @@ def final_training_run(
         lr=best_params["lr"],
         dropout=best_params["dropout"],
         weight_decay=best_params["weight_decay"],
+        class_weights=class_weights,
     )
 
     ckpt_cb = make_checkpoint(ckpt_dir)
@@ -266,7 +255,14 @@ def final_training_run(
     timer = make_timer(max_train_minutes)
     stop_info = make_stopinfo_callback(timer, early_stopping)
     artifact_cb = make_artifact_callback(
-        ckpt_cb, scaler_path, encoder_path, features, dataset_uri, git_sha
+        ckpt_cb,
+        scaler_path,
+        encoder_path,
+        features,
+        dataset_uri,
+        git_sha,
+        val_loader,
+        class_weights,
     )
 
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")

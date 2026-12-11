@@ -1,6 +1,9 @@
+import json
 import logging
 import os
-
+from model.classifier import SleepClassifier
+import torch
+import numpy as np
 import lightning
 import lightning.pytorch as pl
 import mlflow
@@ -12,8 +15,11 @@ from lightning.pytorch.callbacks import (
     Timer,
 )
 from datetime import timedelta
+from pathlib import Path
 
+from model.calibration import fit_calibration
 from model.pyfunc_wrapper import SleepRiskPredictor
+from torch.utils.data import DataLoader
 from utils.mlflow_utils import generate_model_card_and_save
 
 logger = logging.getLogger(__name__)
@@ -46,6 +52,19 @@ class StopInfoCallback(Callback):
         )
 
 
+@torch.no_grad()
+def collect_logits(
+    model: SleepClassifier, loader: DataLoader, device: torch.device
+) -> tuple[np.ndarray, np.ndarray]:
+    model.eval().to(device)
+    logits, labels = [], []
+    for x, y in loader:
+        logits.append(model(x.to(device)).cpu())
+        labels.append(y)
+
+    return torch.cat(logits).numpy(), torch.cat(labels).numpy()
+
+
 class MlflowArtifactCallback(Callback):
     """
     At the end of training the final model, automatically log the
@@ -61,6 +80,8 @@ class MlflowArtifactCallback(Callback):
         features: list[str],
         dataset_uri: str,
         git_sha: str,
+        val_loader: DataLoader | None = None,
+        class_weights = torch.Tensor | None = None
     ) -> None:
         super().__init__()
         self._ckpt_cb = checkpoint_callback
@@ -69,6 +90,8 @@ class MlflowArtifactCallback(Callback):
         self.features = features
         self.dataset_uri = dataset_uri
         self.git_sha = git_sha
+        self._val_loader = val_loader
+        self._class_weights = class_weights
 
         self._best_score: float | None = None
         self._best_metrics: dict[str, float] = {}
@@ -98,6 +121,34 @@ class MlflowArtifactCallback(Callback):
                 k: float(v) for k, v in trainer.callback_metrics.items()
             }
             self._best_metrics["best_epoch"] = float(trainer.current_epoch)
+
+    def _fit_and_save_calibration(self, best_ckpt_path: str) -> str:
+        """
+        Fit prior correct and temperature scaling on the validation set using the BEST
+        checkpoint. Save it as json, and log the before / after calibration metrics to mlflow
+        """
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        best_model = SleepClassifier.load_from_checkpoint(
+            best_ckpt_path, map_location=device
+        )
+        logits, labels = collect_logits(best_model, self._val_loader, device)
+
+        weights = (
+            None if self._class_weights is None else self._class_weights.cpu().numpy()
+        )
+        calibration = fit_calibration(logits, labels, class_weights=weights)
+
+        path = Path(best_ckpt_path).parent / "calibration.json"
+        path.write_text(json.dumps(calibration, indent=2))
+
+        mlflow.log_metric("calibration_temperature", calibration["temperature"])
+        mlflow.log_metrics(
+            {f"calibration_{k}": v for k, v in calibration["metrics"].items()}
+        )
+        logger.info(f"Calibration fitted: {json.dumps(calibration['metrics'])}")
+
+        return str(path)
 
     def on_train_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
 
@@ -147,6 +198,9 @@ class MlflowArtifactCallback(Callback):
                 "label_encoder": self._label_encoder_path,
                 "model_card": model_card,
             }
+
+            if self._val_loader is not None:
+                artifacts["calibration"] = self._fit_and_save_calibration(best_ckpt_path)
 
             mlflow.pyfunc.log_model(
                 artifact_path="model",
@@ -216,6 +270,8 @@ def make_artifact_callback(
     features: list[str],
     dataset_uri: str,
     git_sha: str,
+    val_loader: DataLoader | None = None,
+    class_weights: torch.Tensor | None = None
 ) -> MlflowArtifactCallback:
     """
     Autolog best model to Azure ML MLflow on training completion
@@ -229,6 +285,8 @@ def make_artifact_callback(
         features=features,
         dataset_uri=dataset_uri,
         git_sha=git_sha,
+        val_loader=val_loader,
+        class_weights=class_weights
     )
 
 
