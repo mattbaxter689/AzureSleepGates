@@ -38,6 +38,7 @@ torch = { index = "pytorch-cu124" }
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    "setuptools<82",
 ]
 
 [tool.pytest.ini_options]
