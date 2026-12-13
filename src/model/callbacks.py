@@ -81,7 +81,7 @@ class MlflowArtifactCallback(Callback):
         dataset_uri: str,
         git_sha: str,
         val_loader: DataLoader | None = None,
-        class_weights = torch.Tensor | None = None
+        class_weights: torch.Tensor | None = None,
     ) -> None:
         super().__init__()
         self._ckpt_cb = checkpoint_callback
@@ -200,7 +200,9 @@ class MlflowArtifactCallback(Callback):
             }
 
             if self._val_loader is not None:
-                artifacts["calibration"] = self._fit_and_save_calibration(best_ckpt_path)
+                artifacts["calibration"] = self._fit_and_save_calibration(
+                    best_ckpt_path
+                )
 
             mlflow.pyfunc.log_model(
                 artifact_path="model",
@@ -271,7 +273,7 @@ def make_artifact_callback(
     dataset_uri: str,
     git_sha: str,
     val_loader: DataLoader | None = None,
-    class_weights: torch.Tensor | None = None
+    class_weights: torch.Tensor | None = None,
 ) -> MlflowArtifactCallback:
     """
     Autolog best model to Azure ML MLflow on training completion
@@ -286,7 +288,7 @@ def make_artifact_callback(
         dataset_uri=dataset_uri,
         git_sha=git_sha,
         val_loader=val_loader,
-        class_weights=class_weights
+        class_weights=class_weights,
     )
 
 
