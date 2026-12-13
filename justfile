@@ -11,3 +11,11 @@ environment:
 # Sync and install dependencies
 sync:
     uv sync --frozen
+
+# Run the test suite
+test:
+    uv run pytest --disable-warnings
+
+# Promot the shadow challenger to champion. Requires `az login`
+promot:
+    uv run python -m gates.promote_challenger_gate
